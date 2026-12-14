@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>House Price Predictor</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--text:#1d2430;--muted:#6a7383;--line:#e3e6ec;--accent:#2f5bea;--pos:#1f9d62;--neg:#d64545;--warn-bg:#fff4d6;--warn-text:#6b4e00}
+@media (prefers-color-scheme:dark){:root{--bg:#14171c;--card:#1d2128;--text:#e8ebf0;--muted:#9aa3b2;--line:#2c323c;--accent:#7b9bff;--pos:#4cc58a;--neg:#ff7777;--warn-bg:#3a2f10;--warn-text:#f2d98a}}
+*{box-sizing:border-box}body{margin:0;font:15px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--text)}
+header{padding:22px 24px 4px;max-width:1100px;margin:auto}h1{margin:0;font-size:24px}header p{margin:4px 0 0;color:var(--muted)}
+main{max-width:1100px;margin:auto;padding:16px 24px 48px;display:grid;gap:18px;grid-template-columns:340px 1fr}
+@media(max-width:860px){main{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px}
+.card h2{margin:0 0 12px;font-size:16px}.full{grid-column:1/-1}
+label{display:block;font-size:13px;color:var(--muted);margin:10px 0 3px}
+input,select{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font:inherit}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+button{margin-top:16px;width:100%;padding:10px;border:0;border-radius:8px;background:var(--accent);color:#fff;font:600 15px system-ui;cursor:pointer}
+.warn{grid-column:1/-1;background:var(--warn-bg);color:var(--warn-text);padding:12px 16px;border-radius:10px;font-size:14px}
+.price{font-size:34px;font-weight:700;margin:2px 0}.muted{color:var(--muted);font-size:13px}
+.bar-row{display:grid;grid-template-columns:150px 1fr 90px;gap:8px;align-items:center;margin:6px 0;font-size:13px}
+.track{position:relative;height:16px;background:var(--bg);border-radius:4px}
+.mid{position:absolute;left:50%;top:-2px;bottom:-2px;width:1px;background:var(--muted)}
+.fill{position:absolute;top:0;bottom:0;border-radius:3px}
+table{width:100%;border-collapse:collapse;font-size:13.5px}th,td{padding:7px 8px;border-bottom:1px solid var(--line);text-align:right}th:first-child,td:first-child{text-align:left}
+tr.sel td{font-weight:600}.expl{margin:10px 0 0;padding-left:18px}.expl li{margin:3px 0}
+.pill{display:inline-block;padding:1px 8px;border-radius:99px;background:var(--bg);border:1px solid var(--line);font-size:12px;margin-left:6px}
+</style>
+</head>
+<body>
+<header><h1>🏠 House Price Predictor</h1>
+<p>Random Forest · Gradient Boosting · Linear Regression · Lasso — with an explanation for every prediction</p></header>
+<main>
+<div id="warn" class="warn" style="display:none"></div>
+
+<section class="card">
+<h2>House details</h2>
+<div class="row2"><div><label>Area (sq ft)</label><input id="Area" type="number" value="2500"></div>
+<div><label>Year built</label><input id="YearBuilt" type="number" value="1990"></div></div>
+<div class="row2"><div><label>Bedrooms</label><input id="Bedrooms" type="number" value="3"></div>
+<div><label>Bathrooms</label><input id="Bathrooms" type="number" value="2"></div></div>
+<div class="row2"><div><label>Floors</label><input id="Floors" type="number" value="2"></div>
+<div><label>Garage</label><select id="Garage"></select></div></div>
+<div class="row2"><div><label>Location</label><select id="Location"></select></div>
+<div><label>Condition</label><select id="Condition"></select></div></div>
+<label>Model used for explanation</label><select id="model"></select>
+<button id="go">Predict price</button>
+<p id="err" class="muted" style="color:var(--neg)"></p>
+</section>
+
+<section class="card" id="result">
+<h2>Prediction</h2><p class="muted">Fill in the details and press “Predict price”.</p>
+</section>
+
+<section class="card full"><h2>Model comparison <span class="muted">(20% held-out test set + 5-fold cross-validation)</span></h2>
+<div style="overflow-x:auto"><table id="cmp"></table></div>
+<p class="muted" id="cmpnote"></p></section>
+
+<section class="card full"><h2>Which features matter most? <span class="muted">(permutation importance on test set, selected model)</span></h2>
+<div id="imp"></div></section>
+</main>
+<script>
+const $=id=>document.getElementById(id), fmt=n=>Math.round(n).toLocaleString('en-US');
+let META;
+async function init(){
+  META=await (await fetch('/api/meta')).json();
+  for(const c of ['Location','Condition','Garage']) $(c).innerHTML=META.options[c].map(o=>`<option>${o}</option>`).join('');
+  $('model').innerHTML=Object.keys(META.metrics).map(m=>`<option ${m===META.best_model?'selected':''}>${m}</option>`).join('');
+  if(META.signal_warning){$('warn').style.display='block';
+    $('warn').innerHTML='<b>Heads-up:</b> in this dataset, house price has almost no relationship with the listed features. Every model scores about R² ≈ 0 (no better than always guessing the average price). Predictions below are shown for demonstration — treat them as near-average estimates, not reliable valuations.';}
+  renderCmp(); renderImp(); $('model').onchange=renderImp;
+}
+function renderCmp(){
+  const sel=$('model').value, M=META.metrics, b=META.baseline;
+  let h='<tr><th>Model</th><th>Test R²</th><th>CV R² (±std)</th><th>MAE</th><th>RMSE</th><th>Train R²</th></tr>';
+  h+=`<tr><td>Baseline (always predict mean)</td><td>${b.R2.toFixed(3)}</td><td>–</td><td>${fmt(b.MAE)}</td><td>${fmt(b.RMSE)}</td><td>–</td></tr>`;
+  for(const [n,m] of Object.entries(M)) h+=`<tr class="${n===META.best_model?'sel':''}"><td>${n}${n===META.best_model?'<span class="pill">best CV</span>':''}</td><td>${m.R2.toFixed(3)}</td><td>${m.CV_R2_mean.toFixed(3)} ± ${m.CV_R2_std.toFixed(3)}</td><td>${fmt(m.MAE)}</td><td>${fmt(m.RMSE)}</td><td>${m.Train_R2.toFixed(3)}</td></tr>`;
+  $('cmp').innerHTML=h;
+  $('cmpnote').textContent=`R² = share of price variation explained (1 = perfect, 0 = same as guessing the average, negative = worse). MAE/RMSE are in the dataset's price units. Trained on ${META.n_train} houses, tested on ${META.n_test}.`;
+}
+function renderImp(){
+  const imp=META.metrics[$('model').value].perm_importance, e=Object.entries(imp).sort((a,b)=>b[1]-a[1]);
+  const mx=Math.max(...e.map(x=>Math.abs(x[1])),1e-9);
+  $('imp').innerHTML=e.map(([f,v])=>`<div class="bar-row"><span>${f}</span><div class="track"><div class="fill" style="left:0;width:${Math.max(Math.abs(v)/mx*100,1)}%;background:${v>0.001?'var(--pos)':'var(--muted)'}"></div></div><span>${v.toFixed(4)}</span></div>`).join('')
+   +'<p class="muted">Importance = drop in test R² when the feature is shuffled. Values near 0 (or negative) mean the model gets nothing useful from that feature.</p>';
+}
+$('go').onclick=async()=>{
+  $('err').textContent='';
+  const body={model:$('model').value};
+  for(const f of ['Area','Bedrooms','Bathrooms','Floors','YearBuilt']) body[f]=$(f).value;
+  for(const f of ['Location','Condition','Garage']) body[f]=$(f).value;
+  const r=await fetch('/api/predict',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const d=await r.json(); if(!r.ok){$('err').textContent=d.error;return;}
+  const mx=Math.max(...d.contributions.map(c=>Math.abs(c.impact)),1);
+  const bars=d.contributions.map(c=>{const w=Math.abs(c.impact)/mx*50, pos=c.impact>=0;
+    return `<div class="bar-row"><span>${c.feature} = ${c.value}</span><div class="track"><div class="mid"></div><div class="fill" style="${pos?'left:50%':'right:50%'};width:${w}%;background:var(${pos?'--pos':'--neg'})"></div></div><span style="color:var(${pos?'--pos':'--neg'})">${pos?'+':'−'}${fmt(Math.abs(c.impact))}</span></div>`}).join('');
+  const top=d.contributions.slice(0,3).map(c=>`<li>${c.text}.</li>`).join('');
+  const others=Object.entries(d.all_predictions).map(([n,p])=>`<tr class="${n===d.model?'sel':''}"><td>${n}</td><td>${fmt(p)}</td></tr>`).join('');
+  $('result').innerHTML=`<h2>Prediction <span class="pill">${d.model}</span></h2>
+   <div class="price">${fmt(d.prediction)}</div>
+   <div class="muted">Average house in the data: ${fmt(d.base_value)} → this house: ${fmt(d.prediction)} (${d.prediction>=d.base_value?'+':'−'}${fmt(Math.abs(d.prediction-d.base_value))})</div>
+   <h2 style="margin-top:18px">Why this price?</h2>
+   <p class="muted" style="margin-top:-6px">Each bar shows how much that feature pushed the price up (green) or down (red) from the average. Bars add up exactly to the prediction (Shapley values).</p>${bars}
+   <p><b>In plain words:</b> the model starts at the average price of ${fmt(d.base_value)}. The biggest effects were:</p><ul class="expl">${top}</ul>
+   ${d.reliable?'':'<p class="muted">⚠ Because the data has almost no price signal, these effects are small and mostly noise.</p>'}
+   <h2 style="margin-top:18px">All four models on this house</h2><table>${others}</table>`;
+};
+init();
+</script>
+</body></html>
